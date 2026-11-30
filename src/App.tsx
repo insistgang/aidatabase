@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Header } from '@/sections/Header';
 import { GameMap } from '@/sections/GameMap';
 import { InfoPanel } from '@/sections/InfoPanel';
@@ -23,8 +23,11 @@ const AdminDashboard = lazy(() =>
 function GameApp() {
   const game = useGameState();
   const [toast, setToast] = useState<string | null>(null);
+  const visitTracked = useRef(false);
 
   useEffect(() => {
+    if (visitTracked.current) return;
+    visitTracked.current = true;
     void trackLearningEvent({
       eventType: 'visit',
       metadata: {
