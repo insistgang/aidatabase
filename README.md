@@ -25,8 +25,10 @@ npm run dev
 ```bash
 npm run lint
 npm test
-npm run build
+npm run build -- --outDir .tmp/build-check
 ```
+
+交接验收使用独立输出目录。普通 `npm run build` 会重新生成 `dist/`；如需保留其中的历史交付，先核对构建目标并保存原件。
 
 `npm test` 包含玩家存档、构建目标配置、本地 API 代理和后端安全逻辑测试。
 安装下方后端依赖后，可额外执行 `.venv/bin/python -m unittest tests/server_api_test.py`，
