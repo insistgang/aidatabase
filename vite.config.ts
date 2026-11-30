@@ -12,6 +12,11 @@ export default defineConfig({
   ].filter(Boolean),
   server: {
     port: 3000,
+    proxy: {
+      '/learning-api': {
+        target: process.env.LEARNING_API_PROXY_TARGET ?? 'http://127.0.0.1:8000',
+      },
+    },
   },
   resolve: {
     alias: {

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useMemo } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import type { GameState, LevelStatus, QuizResult, GamePhase, Question } from '@/types/game';
 import { levels } from '@/data/levels';
 import { getQuestionsByIds, getQuestionsByLevel } from '@/data/questions';
@@ -64,6 +64,9 @@ function createInitialState(): GameState {
 
 export function useGameState() {
   const [state, setState] = useState<GameState>(() => createInitialState());
+  const lastAnswerState = useRef<GameState | null>(null);
+  const lastNextState = useRef<GameState | null>(null);
+  const lastReturnState = useRef<GameState | null>(null);
 
   const currentQuestions = useMemo<Question[]>(
     () => getQuestionsByIds(state.activeQuestionIds),
@@ -140,147 +143,150 @@ export function useGameState() {
   }, [state.playerName]);
 
   const answerQuestion = useCallback((questionIndex: number, selectedAnswer: number, timeTaken: number) => {
-    setState(prev => {
-      const question = currentQuestions[questionIndex];
-      if (!question) return prev;
-      if (prev.quizResults.some(result => result.questionId === question.id)) return prev;
+    const prev = state;
+    const question = currentQuestions[questionIndex];
+    if (!question || prev.gamePhase !== 'quiz' || questionIndex !== prev.currentQuestionIndex) return;
+    if (lastAnswerState.current === prev || prev.quizResults.some(result => result.questionId === question.id)) return;
+    lastAnswerState.current = prev;
 
-      const correct = selectedAnswer === question.correctAnswer;
-      const practiceRun = prev.levelStatus[prev.currentLevel - 1] === 'completed';
-      const result: QuizResult = {
-        questionId: question.id,
-        correct,
-        timeTaken,
-      };
+    const correct = selectedAnswer === question.correctAnswer;
+    const practiceRun = prev.levelStatus[prev.currentLevel - 1] === 'completed';
+    const result: QuizResult = {
+      questionId: question.id,
+      correct,
+      timeTaken,
+    };
 
-      const newLives = correct || practiceRun ? prev.lives : prev.lives - 1;
-      const pointsEarned = correct && !practiceRun
-        ? (question.type === 'boss' ? 20 : 10) + Math.max(0, Math.floor(60 - timeTaken))
-        : 0;
+    const newLives = correct || practiceRun ? prev.lives : prev.lives - 1;
+    const pointsEarned = correct && !practiceRun
+      ? (question.type === 'boss' ? 20 : 10) + Math.max(0, Math.floor(60 - timeTaken))
+      : 0;
 
-      const newResults = [...prev.quizResults, result];
-      const nextLives = Math.max(0, newLives);
-      const nextScore = prev.score + pointsEarned;
+    const newResults = [...prev.quizResults, result];
+    const nextLives = Math.max(0, newLives);
+    const nextScore = prev.score + pointsEarned;
 
-      void trackLearningEvent({
-        eventType: 'answer',
-        studentName: prev.playerName,
-        levelId: prev.currentLevel,
-        levelName: levels.find((level) => level.id === prev.currentLevel)?.name,
-        questionId: question.id,
-        selectedAnswer,
-        correct,
-        timeTaken,
-        score: nextScore,
-        lives: nextLives,
-        metadata: {
-          question_index: questionIndex + 1,
-          question_type: question.type,
-          difficulty: question.difficulty,
-          practice_run: practiceRun,
-        },
-      });
-
-      return {
-        ...prev,
-        lives: nextLives,
-        score: nextScore,
-        quizResults: newResults,
-      };
+    void trackLearningEvent({
+      eventType: 'answer',
+      studentName: prev.playerName,
+      levelId: prev.currentLevel,
+      levelName: levels.find((level) => level.id === prev.currentLevel)?.name,
+      questionId: question.id,
+      selectedAnswer,
+      correct,
+      timeTaken,
+      score: nextScore,
+      lives: nextLives,
+      metadata: {
+        question_index: questionIndex + 1,
+        question_type: question.type,
+        difficulty: question.difficulty,
+        practice_run: practiceRun,
+      },
     });
-  }, [currentQuestions]);
+
+    setState({
+      ...prev,
+      lives: nextLives,
+      score: nextScore,
+      quizResults: newResults,
+    });
+  }, [currentQuestions, state]);
 
   const nextQuestion = useCallback(() => {
-    setState(prev => {
-      const nextIndex = prev.currentQuestionIndex + 1;
-      if (nextIndex >= prev.activeQuestionIds.length) {
-        // Quiz complete, check if passed
-        const correctCount = prev.quizResults.filter(r => r.correct).length;
-        const level = levels.find(lvl => lvl.id === prev.currentLevel);
-        const needed = level?.questionsNeeded ?? 3;
-        const passed = correctCount >= needed;
-        const levelName = level?.name || '';
+    const prev = state;
+    if (prev.gamePhase !== 'quiz' || !prev.quizResults[prev.currentQuestionIndex] || lastNextState.current === prev) return;
+    lastNextState.current = prev;
+    const nextIndex = prev.currentQuestionIndex + 1;
+    if (nextIndex >= prev.activeQuestionIds.length) {
+      // Quiz complete, check if passed
+      const correctCount = prev.quizResults.filter(r => r.correct).length;
+      const level = levels.find(lvl => lvl.id === prev.currentLevel);
+      const needed = level?.questionsNeeded ?? 3;
+      const passed = correctCount >= needed;
+      const levelName = level?.name || '';
 
-        if (passed) {
-          const newStatus = [...prev.levelStatus];
-          const levelIndex = prev.currentLevel - 1;
-          const alreadyCompleted = newStatus[levelIndex] === 'completed';
-          newStatus[levelIndex] = 'completed';
-          if (prev.currentLevel < levels.length) {
-            newStatus[prev.currentLevel] =
-              newStatus[prev.currentLevel] === 'completed' ? 'completed' : 'available';
-          }
-          const nextLives = alreadyCompleted ? prev.lives : prev.lives + 1;
-          void trackLearningEvent({
-            eventType: 'level_result',
-            studentName: prev.playerName,
-            levelId: prev.currentLevel,
-            levelName,
-            correctCount,
-            totalQuestions: prev.activeQuestionIds.length,
-            passed: true,
-            score: prev.score,
-            lives: nextLives,
-          });
-          return {
-            ...prev,
-            gamePhase: 'result' as GamePhase,
-            levelStatus: newStatus,
-            lives: nextLives, // First clear bonus
-          };
-        } else {
-          void trackLearningEvent({
-            eventType: 'level_result',
-            studentName: prev.playerName,
-            levelId: prev.currentLevel,
-            levelName,
-            correctCount,
-            totalQuestions: prev.activeQuestionIds.length,
-            passed: false,
-            score: prev.score,
-            lives: prev.lives,
-          });
-          return {
-            ...prev,
-            gamePhase: 'result' as GamePhase,
-          };
+      if (passed) {
+        const newStatus = [...prev.levelStatus];
+        const levelIndex = prev.currentLevel - 1;
+        const alreadyCompleted = newStatus[levelIndex] === 'completed';
+        newStatus[levelIndex] = 'completed';
+        if (prev.currentLevel < levels.length) {
+          newStatus[prev.currentLevel] =
+            newStatus[prev.currentLevel] === 'completed' ? 'completed' : 'available';
         }
-      }
-      return {
-        ...prev,
-        currentQuestionIndex: nextIndex,
-      };
-    });
-  }, []);
-
-  const returnToMap = useCallback(() => {
-    setState(prev => {
-      // Check if all levels completed
-      const allCompleted = prev.levelStatus.every(s => s === 'completed');
-      const abandonedQuiz = prev.gamePhase === 'quiz';
-      const lives = abandonedQuiz ? prev.levelStartLives : prev.lives;
-      const score = abandonedQuiz ? prev.levelStartScore : prev.score;
-      if (allCompleted) {
+        const nextLives = alreadyCompleted ? prev.lives : prev.lives + 1;
         void trackLearningEvent({
-          eventType: 'victory',
+          eventType: 'level_result',
           studentName: prev.playerName,
-          score,
-          lives,
+          levelId: prev.currentLevel,
+          levelName,
+          correctCount,
+          totalQuestions: prev.activeQuestionIds.length,
+          passed: true,
+          score: prev.score,
+          lives: nextLives,
+        });
+        setState({
+          ...prev,
+          gamePhase: 'result' as GamePhase,
+          levelStatus: newStatus,
+          lives: nextLives, // First clear bonus
+        });
+      } else {
+        void trackLearningEvent({
+          eventType: 'level_result',
+          studentName: prev.playerName,
+          levelId: prev.currentLevel,
+          levelName,
+          correctCount,
+          totalQuestions: prev.activeQuestionIds.length,
+          passed: false,
+          score: prev.score,
+          lives: prev.lives,
+        });
+        setState({
+          ...prev,
+          gamePhase: 'result' as GamePhase,
         });
       }
-      return {
-        ...prev,
-        lives,
-        score,
-        gamePhase: allCompleted ? 'victory' : 'map',
-        currentQuestionIndex: 0,
-        quizResults: [],
-        activeQuestionIds: [],
-        levelStartLives: lives,
-        levelStartScore: score,
-      };
+      return;
+    }
+    setState({
+      ...prev,
+      currentQuestionIndex: nextIndex,
     });
-  }, []);
+  }, [state]);
+
+  const returnToMap = useCallback(() => {
+    const prev = state;
+    if (prev.gamePhase === 'victory' || lastReturnState.current === prev) return;
+    lastReturnState.current = prev;
+    // Check if all levels completed
+    const allCompleted = prev.levelStatus.every(s => s === 'completed');
+    const abandonedQuiz = prev.gamePhase === 'quiz';
+    const lives = abandonedQuiz ? prev.levelStartLives : prev.lives;
+    const score = abandonedQuiz ? prev.levelStartScore : prev.score;
+    if (allCompleted) {
+      void trackLearningEvent({
+        eventType: 'victory',
+        studentName: prev.playerName,
+        score,
+        lives,
+      });
+    }
+    setState({
+      ...prev,
+      lives,
+      score,
+      gamePhase: allCompleted ? 'victory' : 'map',
+      currentQuestionIndex: 0,
+      quizResults: [],
+      activeQuestionIds: [],
+      levelStartLives: lives,
+      levelStartScore: score,
+    });
+  }, [state]);
 
   const resetGame = useCallback(() => {
     setState(prev => ({

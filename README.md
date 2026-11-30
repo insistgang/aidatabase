@@ -10,7 +10,7 @@
 
 ## 本地开发
 
-前端需要 Node.js 20 或更高版本，学习数据服务支持 Python 3.9 或更高版本。
+前端需要 Node.js 20.19+（20.x）或 22.12+，学习数据服务支持 Python 3.9 或更高版本。
 
 ```bash
 npm ci
@@ -18,6 +18,7 @@ npm run dev
 ```
 
 默认地址为 `http://localhost:3000`，管理后台为 `http://localhost:3000/#/admin`。
+前端的题目来自 `src/data/questions.ts`，不需要 `timu/` 中的原始题库文件，也不依赖其他仓库。
 
 ## 质量检查
 
@@ -27,7 +28,20 @@ npm test
 npm run build
 ```
 
-`npm test` 包含玩家存档测试、构建目标配置测试和后端安全逻辑测试。
+`npm test` 包含玩家存档、构建目标配置、本地 API 代理和后端安全逻辑测试。
+安装下方后端依赖后，可额外执行 `.venv/bin/python -m unittest tests/server_api_test.py`，
+验证真实 HTTP 服务的事件写入、统计、CSV 导出和未授权／无效事件响应。
+
+真实浏览器回归使用独立的测试工具安装，不增加应用运行依赖：
+
+```bash
+npm install --prefix .tmp/browser --no-save --ignore-scripts playwright
+node .tmp/browser/node_modules/playwright/cli.js install chromium
+PLAYWRIGHT_MODULE=./.tmp/browser/node_modules/playwright/index.mjs npm run test:browser
+```
+
+已有 Chrome 时，可省略下载步骤，并设置 `BROWSER_EXECUTABLE` 为浏览器可执行文件路径。
+该回归使用本地虚构事件接收器，检查开发模式的重复点击、刷新存档和统计去重。
 
 ## 部署目标与学习数据采集
 
@@ -50,6 +64,21 @@ npm run build
 
 服务代码位于 `server/learning-api`，生产依赖记录在
 `server/learning-api/requirements.txt`。
+
+本地联调时，在项目根目录另开终端启动隔离数据服务：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r server/learning-api/requirements.txt
+ADMIN_TOKEN=local-demo-only DATA_DIR=.tmp/local-demo \
+  .venv/bin/uvicorn main:app --app-dir server/learning-api --host 127.0.0.1 --port 8000
+```
+
+再执行 `npm run dev`。Vite 会把 `/learning-api` 转发到 `http://127.0.0.1:8000`，
+因此管理页和事件采集使用同源请求。后端端口不同时，使用
+`LEARNING_API_PROXY_TARGET=http://127.0.0.1:其他端口 npm run dev`。
+代理仅用于开发；正式部署仍使用下述 nginx 配置。
+示例口令只用于本机虚构样例；`.tmp/local-demo/` 中的 SQLite 文件无需共享。
 
 必要环境变量：
 
